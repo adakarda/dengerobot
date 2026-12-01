@@ -1,4 +1,4 @@
-// Robot donanim katmani: MPU6050, PCNT sayaclari, BTS7960 PWM, ADC.
+// Robot donanim katmani: MPU6050, PCNT sayaclari, TB6612 surucu, ADC.
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>
@@ -154,53 +154,53 @@ class PcntCounter {
   int32_t acc_ = 0;
 };
 
-// ---------------- BTS7960 x 2 ----------------
+// ---------------- TB6612FNG ----------------
 class Motors {
  public:
   void begin() {
     pinMode(PIN_MOTOR_EN, OUTPUT);
     digitalWrite(PIN_MOTOR_EN, LOW);
-    const int pins[4] = {PIN_L_RPWM, PIN_L_LPWM, PIN_R_RPWM, PIN_R_LPWM};
+    const int in[4] = {PIN_L_RPWM, PIN_L_LPWM, PIN_R_RPWM, PIN_R_LPWM};
     for (int i = 0; i < 4; ++i) {
+      pinMode(in[i], OUTPUT);
+      digitalWrite(in[i], LOW);
+    }
+    const int pwm[2] = {PIN_L_PWM, PIN_R_PWM};
+    for (int i = 0; i < 2; ++i) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-      ledcAttach(pins[i], FREQ, BITS);
+      ledcAttach(pwm[i], FREQ, BITS);
 #else
       ledcSetup(i, FREQ, BITS);
-      ledcAttachPin(pins[i], i);
+      ledcAttachPin(pwm[i], i);
 #endif
       write(i, 0);
     }
   }
-  // duty: -1..1. enable=false: iki surucu de yuksek empedans (motor serbest)
+  // duty: -1..1. enable=false: STBY dusuk, motorlar serbest
   void set(bool enable, float dl, float dr) {
     if (!enable) {
       digitalWrite(PIN_MOTOR_EN, LOW);
-      for (int i = 0; i < 4; ++i) write(i, 0);
+      write(0, 0);
+      write(1, 0);
       return;
     }
-    side(0, dl);
-    side(2, dr);
+    side(0, PIN_L_RPWM, PIN_L_LPWM, dl);
+    side(1, PIN_R_RPWM, PIN_R_LPWM, dr);
     digitalWrite(PIN_MOTOR_EN, HIGH);
   }
 
  private:
   static constexpr int FREQ = 20000, BITS = 10, MAXD = (1 << BITS) - 1;
-  void side(int ch, float d) {
+  void side(int ch, int in1, int in2, float d) {
     int v = (int)(fabsf(d) * MAXD + 0.5f);
     if (v > MAXD) v = MAXD;
-    // asla iki yari kopru ayni anda surulmez
-    if (d >= 0) {
-      write(ch + 1, 0);
-      write(ch, v);
-    } else {
-      write(ch, 0);
-      write(ch + 1, v);
-    }
+    digitalWrite(in1, d >= 0 ? HIGH : LOW);
+    digitalWrite(in2, d >= 0 ? LOW : HIGH);
+    write(ch, v);
   }
   void write(int ch, int v) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    const int pins[4] = {PIN_L_RPWM, PIN_L_LPWM, PIN_R_RPWM, PIN_R_LPWM};
-    ledcWrite(pins[ch], v);
+    ledcWrite(ch == 0 ? PIN_L_PWM : PIN_R_PWM, v);
 #else
     ledcWrite(ch, v);
 #endif
@@ -208,4 +208,4 @@ class Motors {
 };
 
 // ---------------- ADC ----------------
-inline float readVolts(int pin, float scale) { return analogReadMilliVolts(pin) * 0.001f * DIVIDER * scale; }
+inline float readVolts(int pin, float divider) { return analogReadMilliVolts(pin) * 0.001f * divider; }

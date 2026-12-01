@@ -62,8 +62,8 @@ static void controlTask(void*) {
     in.irL = irL.read();
     in.irR = irR.read();
     if (tick % 4 == 0) {  // ADC 50 Hz
-      vbat = readVolts(PIN_VBAT, vbatScale);
-      vchg = readVolts(PIN_VCHG, vbatScale);
+      if (HAS_VBAT) vbat = readVolts(PIN_VBAT, DIVIDER_VBAT * vbatScale);  // yoksa 11,1 V varsayilir
+      if (HAS_VCHG) vchg = readVolts(PIN_VCHG, DIVIDER_VCHG * vbatScale);
     }
     in.vbat = vbat;
     in.vcharge = vchg;
