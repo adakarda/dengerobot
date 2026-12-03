@@ -27,8 +27,17 @@ static volatile int telemIdx = 0;
 static volatile uint32_t loopMaxUs = 0, imuErrors = 0, overruns = 0;
 static volatile int pendingTask = -1, pendingGlove = -1;
 static volatile float pendingOffset = NAN;
+static RobotLogic::Calm pendingCalm;
+static volatile bool calmFresh = false;
+static volatile int pendingNn = -1;
 static volatile int motorTestTicks = 0;  // mtest: once sol, sonra sag teker 1'er s ileri
 static float vbatScale = 1.0f;
+// Motor kilidi: yon ve eksen kontrolleri bitmeden denge motor surmez. "kur=1" ile acilir (NVS'te kalir).
+static volatile bool motorOk = false;
+static ImuSample lastImu{};
+static volatile int32_t lastEncL = 0, lastEncR = 0;
+// Titreme olcusu toplamlari (kontrol gorevi yazar, stat okur; kucuk yaris hatasi olcuyu bozmaz)
+static struct { volatile uint32_t n; volatile float om2, th, th2, du2; } jit = {};
 
 static void IRAM_ATTR onImuInt() {
   BaseType_t woke = pdFALSE;
@@ -39,7 +48,7 @@ static void IRAM_ATTR onImuInt() {
 static void controlTask(void*) {
   RobotInputs in;
   uint32_t tick = 0, seq = 0;
-  float vbat = 11.1f, vchg = 0;
+  float vbat = 12.0f, vchg = 0;  // pil olcumu yokken 12 V adaptor varsayilir
   int failStreak = 0;
   const uint32_t t0 = micros();
   for (;;) {
@@ -85,12 +94,18 @@ static void controlTask(void*) {
 
     if (pendingTask >= 0) { logic.setTask((Task)pendingTask); pendingTask = -1; }
     if (pendingGlove >= 0) { logic.setGloveMode((GloveMode)pendingGlove); pendingGlove = -1; }
+    if (calmFresh) { logic.setCalm(pendingCalm); calmFresh = false; }
+    if (pendingNn >= 0) { logic.setNn(pendingNn == 1); pendingNn = -1; }
     if (!isnan(pendingOffset)) { logic.setPitchOffset(pendingOffset); pendingOffset = NAN; }
 
+    lastImu = in.imu;
+    lastEncL = in.encL;
+    lastEncR = in.encR;
     RobotOutputs out = logic.step(in);
+    if (!motorOk) out.motorEnable = false;
     if (motorTestTicks > 0) {
       // yalniz BEKLE modunda ve tekerler havadayken; %15 ileri, ters takilma bayraklari uygulanmis
-      if (logic.mode() == Mode::STANDBY) {
+      if (logic.mode() == Mode::STANDBY || !motorOk) {  // kilitliyken denge motor surmez, test her modda
         const float d = 0.15f;
         const bool left = motorTestTicks > 200;
         out.motorEnable = true;
@@ -100,6 +115,18 @@ static void controlTask(void*) {
       motorTestTicks = motorTestTicks - 1;
     }
     motors.set(out.motorEnable, out.dutyL, out.dutyR);
+
+    // Titreme olcusu (yalniz dengede): stat okur ve sifirlar
+    if (logic.mode() == Mode::BALANCE && out.motorEnable) {
+      const float u = logic.uLast(), om = logic.pitchRateRad() * 57.2958f, th = logic.thetaDeg();
+      static float uPrev = 0;
+      jit.n++;
+      jit.om2 += om * om;
+      jit.th += th;
+      jit.th2 += th * th;
+      jit.du2 += (u - uPrev) * (u - uPrev);
+      uPrev = u;
+    }
 
     // 5 Hz telemetri (sartname en az 1 Hz): JSON'u burada uret, radyo gorevi kopyalar
     if (++tick % 40 == 0) {
@@ -136,17 +163,68 @@ static void handleCommand(const char* c, Print& out) {
                (unsigned long)loopMaxUs, (unsigned long)imuErrors, (unsigned long)overruns,
                (unsigned long)gloverx::count, (unsigned long)gloverx::lost, (unsigned long)gloverx::bad, imu.whoAmI);
     loopMaxUs = 0;
+    if (jit.n > 0) {
+      const float n = jit.n, m = jit.th / n;
+      out.printf("titreme %.1f s: egim ort %.2f std %.2f deg, egim hizi RMS %.1f deg/s, gerilim adimi RMS %.3f V\n",
+                 n * cfg::DT, m, sqrtf(fmaxf(0, jit.th2 / n - m * m)), sqrtf(jit.om2 / n), sqrtf(jit.du2 / n));
+    }
+    const auto k = logic.calm();
+    out.printf("sakin=%.2f,%.0f,%.2f\n", k.db, k.uLpfHz, k.kom);
+    jit.n = 0; jit.om2 = jit.th = jit.th2 = jit.du2 = 0;
+    return;
+  }
+  if (!strncmp(c, "git=", 4)) {  // USB panelinden hareket; yanit yazilmaz (100 ms'de bir gelir)
+    const char* k = "FBLRS";
+    const char* p = c[4] ? strchr(k, c[4]) : nullptr;
+    if (p) {
+      ws::appCmd = (uint8_t)(p - k + 1);  // Cmd::FWD..STOP
+      ws::appCmdFresh = true;
+    }
+    return;
+  }
+  if (!strcmp(c, "pin")) {  // enkoder pin seviyeleri (sayac disinda, dogrudan)
+    out.printf("pin solA%d solB%d sagA%d sagB%d\n", digitalRead(PIN_ENC_L_A), digitalRead(PIN_ENC_L_B),
+               digitalRead(PIN_ENC_R_A), digitalRead(PIN_ENC_R_B));
+    return;
+  }
+  if (!strcmp(c, "ham")) {
+    out.printf("acc %.2f %.2f %.2f | gyro %.2f %.2f %.2f | enc %ld %ld | egim %.1f | motor %s\n", lastImu.acc[0],
+               lastImu.acc[1], lastImu.acc[2], lastImu.gyro[0], lastImu.gyro[1], lastImu.gyro[2], (long)lastEncL,
+               (long)lastEncR, logic.thetaDeg(), motorOk ? "ACIK" : "KILITLI");
     return;
   }
   if (FREEZE) {
     out.println("FREEZE: ayar degisikligi kapali");
     return;
   }
-  if (!strncmp(c, "glove=", 6)) {
+  if (!strncmp(c, "kur=", 4)) {
+    const bool ac = !strcmp(c + 4, "1");
+    prefs.putBool("kur", ac);
+    if (!ac) motorOk = false;  // kilitleme hemen; acma yeniden baslatinca (motorlar aniden donmesin)
+    out.println(ac ? "ok kilit acilacak: EN tusuna basip yeniden baslatin" : "ok motorlar KILITLI");
+  } else if (!strncmp(c, "glove=", 6)) {
     int m = !strcmp(c + 6, "cont") ? 1 : 0;
     pendingGlove = m;
     prefs.putUChar("glove", m);
     out.printf("ok eldiven modu=%s\n", m ? "surekli" : "adim");
+  } else if (!strncmp(c, "nn=", 3)) {
+    // Sinir agi katmani (nn_adapt.h, deneysel). Kalici degil: yeniden baslatinca kapanir.
+    pendingNn = !strcmp(c + 3, "1") ? 1 : 0;
+    out.printf("ok sinir agi=%s\n", pendingNn ? "ACIK" : "kapali");
+  } else if (!strncmp(c, "sakin=", 6)) {
+    // sakin=OLU,LPF,KOM: olu bolge carpani 0..1.5, cikis alcak geciren Hz (0 kapali, 10..60), egim hizi kazanci 0.5..1.5
+    RobotLogic::Calm k = logic.calm();
+    float a = k.db, b = k.uLpfHz, d = k.kom;
+    if (sscanf(c + 6, "%f,%f,%f", &a, &b, &d) >= 1 && a >= 0 && a <= 1.5f && (b == 0 || (b >= 10 && b <= 60)) &&
+        d >= 0.5f && d <= 1.5f) {
+      k.db = a; k.uLpfHz = b; k.kom = d;
+      pendingCalm = k;
+      calmFresh = true;
+      prefs.putBytes("sakin", &k, sizeof k);
+      out.printf("ok sakin=%.2f,%.0f,%.2f\n", a, b, d);
+    } else {
+      out.println("hata: sakin=OLU(0..1.5),LPF(0|10..60),KOM(0.5..1.5)");
+    }
   } else if (!strcmp(c, "cal")) {
     // Robotu elle denge noktasinda (en az caba ile durdugu acida) tutun, sonra "cal" yazin.
     float raw = logic.thetaDeg() + prefs.getFloat("ofs", 0);
@@ -158,7 +236,7 @@ static void handleCommand(const char* c, Print& out) {
     prefs.putFloat("vscale", vbatScale);
     out.printf("ok pil olcek=%.4f\n", vbatScale);
   } else {
-    out.println("komutlar: stat | mtest | task=0..3 | glove=step|cont | cal | vscale=1.000");
+    out.println("komutlar: git=F|B|L|R|S | stat | ham | kur=0|1 | mtest | task=0..3 | glove=step|cont | cal | vscale=1.000 | sakin=OLU,LPF,KOM | nn=0|1");
   }
 }
 
@@ -173,8 +251,22 @@ void setup() {
   prefs.begin("cdtp", false);
   logic.setTask((Task)prefs.getUChar("task", (uint8_t)Task::INTEGRATED));
   logic.setGloveMode((GloveMode)prefs.getUChar("glove", 0));
+  {
+    RobotLogic::Calm k;
+    if (prefs.getBytes("sakin", &k, sizeof k) == sizeof k) logic.setCalm(k);
+  }
+  {
+    // MPU montaji (2026-12-03 egme testiyle olculdu): yukari = -Z, ileri = -X, one egilme = +gyro Y, sola donus = -gyro Z
+    AxisMap m;
+    m.fwdIdx = 0;   m.fwdSign = -1;
+    m.upIdx = 2;    m.upSign = -1;
+    m.pitchIdx = 1; m.pitchSign = 1;
+    m.yawIdx = 2;   m.yawSign = -1;
+    logic.setAxisMap(m);
+  }
   logic.setPitchOffset(prefs.getFloat("ofs", cfg::PITCH_OFFSET_DEG_DEFAULT) * DEG);
   vbatScale = prefs.getFloat("vscale", 1.0f);
+  motorOk = prefs.getBool("kur", false);
 
   if (!imu.begin()) {
     Serial.println("HATA: MPU6050 bulunamadi (SDA=21, SCL=22, AD0=GND?)");
@@ -206,6 +298,10 @@ void loop() {
   static char line[64];
   static int n = 0;
   ws::loop();
+  if (ws::setLine[0]) {
+    handleCommand(ws::setLine, Serial);
+    ws::setLine[0] = 0;
+  }
   // 5 Hz: WebSocket yayini, 1 Hz: seri kopya
   if (millis() - lastTel >= 200) {
     lastTel = millis();

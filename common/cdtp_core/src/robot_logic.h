@@ -9,6 +9,7 @@
 #include "imu_filter.h"
 #include "ir_frame.h"
 #include "protocol.h"
+#include "nn_adapt.h"
 #include "state_observer.h"
 
 namespace cdtp {
@@ -46,6 +47,16 @@ class RobotLogic {
   void setPitchOffset(float rad) { tilt_.setOffset(rad); }
   void setTask(Task t) { task_ = t; }
   void setGloveMode(GloveMode m) { gloveMode_ = m; }
+  // Titreme ayari (robotta canli denenir, NVS'te durur): olu bolge telafisi carpani, cikis alcak geciren (Hz, 0 = kapali),
+  // egim hizi kazanci carpani.
+  struct Calm { float db = 0.3f, uLpfHz = 15.0f, kom = 0.65f; };  // robot taramasi 2026-12-03 (0,10,0.65 simde iyi, robotta kotu); yalniz yerinde dururken
+  void setCalm(const Calm& c) { calm_ = c; }
+  Calm calm() const { return calm_; }
+  bool calmOn() const { return calmOn_; }
+  // Sinir agi uyarlamali katmani (nn_adapt.h). Varsayilan kapali; acilinca agirliklar sifirdan baslar.
+  void setNn(bool on) { if (on && !nnOn_) nn_.reset(); nnOn_ = on; }
+  bool nnOn() const { return nnOn_; }
+  NnAdapt& nn() { return nn_; }
 
   RobotOutputs step(const RobotInputs& in);
 
@@ -106,6 +117,14 @@ class RobotLogic {
   // durum gozleyicisi (CDTP_LQG=1): v, theta, omega LQR'a buradan gider
   StateObserver obs_;
   float vDiff_ = 0;            // enkoder farkindan hiz (gozleyicisiz yol)
+  float vFilt_ = 0;            // vDiff_ alcak gecirenden (LQR'a giden)
+  Calm calm_;
+  NnAdapt nn_;
+  bool nnOn_ = false;
+  bool calmOn_ = false;        // son adimda sakin ayar devredeydi
+  float omSlow_ = 0;           // suzulmus egim hizi (bozulma algisi)
+  float calmW_ = 0;          // 0 = tam kazanc, 1 = sakin ayar (bozulmada hemen 0, sakinde yavasca 1)
+  float uFilt_ = 0;            // cikis alcak geciren durumu
   float uLast_ = 0;            // son adimda motorlara verilen ortak gerilim (V)
   float thCtl_ = 0, omCtl_ = 0;  // LQR'in kullandigi egim ve egim hizi
   // referanslar

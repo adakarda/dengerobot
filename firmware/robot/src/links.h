@@ -1,11 +1,13 @@
 // Kablosuz baglantilar: eldivenden ESP-NOW, telefona Wi-Fi WebSocket (shared/protocol/messages.md).
 #pragma once
 #include <Arduino.h>
+#include <WebServer.h>
 #include <WebSocketsServer.h>
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 
+#include "panel_html.h"
 #include "protocol.h"
 
 constexpr uint8_t ESPNOW_CHANNEL = 1;  // eldivenle ayni olmali
@@ -66,6 +68,7 @@ static WebSocketsServer server(81);
 static volatile uint8_t appCmd = 0;     // cdtp::Cmd, 0 = yok
 static volatile bool appCmdFresh = false;
 static volatile uint32_t clients = 0;
+static char setLine[16] = "";  // Wi-Fi'den gelen ayar satiri; loop() isler (ayni gorev, kilit gerekmez)
 
 // "key":"value" icinde ilk harfi / "id": sayisini ayiklayan kucuk ayristirici (ArduinoJson gerekmez)
 static bool hasType(const char* js, const char* type) {
@@ -101,13 +104,30 @@ static void onEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t len) {
     }
     appCmd = (uint8_t)c;
     appCmdFresh = true;
+  } else if (hasType(js, "set")) {
+    // {"type":"set","line":"task=1"} ya da "glove=step|cont". Yalniz bu iki ayar Wi-Fi'den acik (kur=, cal USB'de kalir).
+    const char* p = strstr(js, "\"line\":\"");
+    if (!p) return;
+    p += 8;
+    const char* e = strchr(p, '"');
+    if (!e || e - p >= (int)sizeof setLine) return;
+    if (strncmp(p, "task=", 5) && strncmp(p, "glove=", 6)) return;
+    memcpy((char*)setLine, p, e - p);
+    setLine[e - p] = 0;
   }
 }
+// Panel sayfasi: telefonda http://192.168.4.1 (panel_html.h derlemede tools/kontrol_paneli.html'den uretilir)
+static WebServer http(80);
 inline void begin() {
   server.begin();
   server.onEvent(onEvent);
+  http.on("/", [] { http.send_P(200, "text/html; charset=utf-8", PANEL_HTML); });
+  http.begin();
 }
-inline void loop() { server.loop(); }
+inline void loop() {
+  server.loop();
+  http.handleClient();
+}
 inline void publish(const char* json) {
   if (clients) server.broadcastTXT(json);
 }

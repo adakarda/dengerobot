@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Denge Robotu Paneli</title>
+<style>
+  :root { color-scheme: light dark; --kenar: #8886; }
+  body { font: 15px system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 16px; }
+  h2 { font-size: 15px; margin: 20px 0 8px; }
+  button { font: inherit; padding: 10px 14px; border: 1px solid var(--kenar); border-radius: 8px; cursor: pointer; touch-action: none; user-select: none; }
+  button.basili { outline: 3px solid #3b82f6; }
+  .sira { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .yon { display: grid; grid-template-columns: repeat(3, 96px); gap: 8px; justify-content: center; }
+  .yon button { height: 64px; }
+  #dur { background: #dc2626; color: #fff; }
+  .veri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .veri div { border: 1px solid var(--kenar); border-radius: 8px; padding: 8px; }
+  .veri b { display: block; font-size: 20px; }
+  #kayit { height: 180px; overflow: auto; border: 1px solid var(--kenar); border-radius: 8px; padding: 8px; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+
+<h2>Bağlantı</h2>
+<div class="sira">
+  <button id="usb">USB'den bağlan</button>
+  <button id="wifi">Wi-Fi'den bağlan</button>
+  <span id="durum">Bağlı değil</span>
+</div>
+
+<h2>Durum</h2>
+<div class="veri">
+  <div>Mod<b id="v-state">-</b></div>
+  <div>Eğim (derece)<b id="v-tilt">-</b></div>
+  <div>Komut<b id="v-cmd">-</b></div>
+</div>
+
+<h2>Görev ve sürüş modu</h2>
+<div class="sira">
+  <button data-ayar="task=1">Yönlendirme görevi</button>
+  <button data-ayar="task=0">Statik (hareket yok)</button>
+  <button data-ayar="glove=step">Adım: 0,5 m / 90°</button>
+  <button data-ayar="glove=cont">Sürekli: basılı tut</button>
+</div>
+
+<h2>Hareket</h2>
+<p style="margin:0 0 8px">Adım modunda bir kez bas: robot 0,5 m gider ya da 90° döner. Sürekli modda basılı tut, bırakınca durur.</p>
+<div class="yon">
+  <span></span><button data-cmd="F">İleri (W)</button><span></span>
+  <button data-cmd="L">Sol (A)</button><button id="dur">DUR (boşluk)</button><button data-cmd="R">Sağ (D)</button>
+  <span></span><button data-cmd="B">Geri (S)</button><span></span>
+</div>
+
+<h2>Kurulum (yalnız USB)</h2>
+<div class="sira">
+  <button data-seri="ham">Sensörü oku</button>
+  <button data-seri="mtest">Motor testi</button>
+  <button data-seri="stat">İstatistik</button>
+  <button data-seri="cal">Denge noktasını kaydet</button>
+  <button data-seri="kur=1">Motor kilidini aç</button>
+  <button data-seri="kur=0">Motorları kilitle</button>
+</div>
+
+<h2>Kayıt</h2>
+<div id="kayit"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let port = null, yazici = null, soket = null, tekrar = null;
+
+function yaz(metin) {
+  const k = $('kayit');
+  k.textContent = (k.textContent + metin + '\n').slice(-6000);
+  k.scrollTop = k.scrollHeight;
+}
+
+function gelen(satir) {
+  if (satir.startsWith('{')) {
+    try {
+      const j = JSON.parse(satir);
+      if (j.type === 'telemetry') {
+        $('v-state').textContent = j.state;
+        $('v-tilt').textContent = j.tilt;
+        $('v-cmd').textContent = j.cmd;
+      }
+      return;
+    } catch { /* yarım satır: kayda yaz */ }
+  }
+  yaz(satir);
+}
+
+async function seriYaz(metin) {
+  if (yazici) await yazici.write(new TextEncoder().encode(metin + '\n'));
+}
+
+function komut(c) {
+  if (soket && soket.readyState === 1) soket.send(JSON.stringify({ type: 'cmd', cmd: c }));
+  else seriYaz('git=' + c);
+}
+
+// Robot 0,3 s komut almazsa bağlantı koptu sayar ve süren adımı keser.
+// Bu yüzden bağlıyken her 100 ms bir komut gider: basılı tuşun harfi, yoksa S.
+let simdiki = 'S';
+function bagli() { return (soket && soket.readyState === 1) || yazici; }
+setInterval(() => { if (bagli()) komut(simdiki); }, 100);
+
+function basla(c) {
+  dur(false);
+  simdiki = c;
+  tekrar = c;
+  komut(c);
+  document.querySelector(`[data-cmd="${c}"]`).classList.add('basili');
+}
+
+function dur(gonder = true) {
+  tekrar = null;
+  simdiki = 'S';
+  document.querySelectorAll('.basili').forEach((b) => b.classList.remove('basili'));
+  if (gonder) komut('S');
+}
+
+function ayar(satir) {
+  yaz('> ' + satir);
+  if (soket && soket.readyState === 1) soket.send(JSON.stringify({ type: 'set', line: satir }));
+  else if (yazici) seriYaz(satir);
+  else yaz('Önce bağlan.');
+}
+document.querySelectorAll('[data-ayar]').forEach((b) => b.addEventListener('click', () => ayar(b.dataset.ayar)));
+
+document.querySelectorAll('[data-cmd]').forEach((b) => {
+  b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); basla(b.dataset.cmd); });
+  b.addEventListener('pointerup', () => dur());
+  b.addEventListener('pointercancel', () => dur());
+});
+$('dur').addEventListener('click', () => dur());
+
+const tuslar = { w: 'F', arrowup: 'F', s: 'B', arrowdown: 'B', a: 'L', arrowleft: 'L', d: 'R', arrowright: 'R' };
+addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); dur(); return; }
+  if (tuslar[k]) { e.preventDefault(); if (!e.repeat) basla(tuslar[k]); }
+});
+addEventListener('keyup', (e) => { if (tuslar[e.key.toLowerCase()]) dur(); });
+addEventListener('blur', () => { if (tekrar) dur(); });
+
+document.querySelectorAll('[data-seri]').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (!yazici) { yaz('Bu düğme için USB bağlantısı gerekli.'); return; }
+    if (b.dataset.seri === 'kur=1' && !confirm('Yön ve sensör kontrolleri bitti mi? Tekerlekler havada mı?')) return;
+    yaz('> ' + b.dataset.seri);
+    seriYaz(b.dataset.seri);
+  });
+});
+
+$('usb').addEventListener('click', async () => {
+  if (!navigator.serial) { yaz('Bu tarayıcı USB seri desteklemiyor. Chrome veya Edge kullan.'); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    yazici = port.writable.getWriter();
+    $('durum').textContent = 'USB bağlı';
+    const cozucu = new TextDecoder();
+    const okuyucu = port.readable.getReader();
+    let tampon = '';
+    for (;;) {
+      const { value, done } = await okuyucu.read();
+      if (done) break;
+      tampon += cozucu.decode(value, { stream: true });
+      const satirlar = tampon.split('\n');
+      tampon = satirlar.pop();
+      satirlar.forEach((s) => gelen(s.trim()));
+    }
+  } catch (h) {
+    yaz('USB hatası: ' + h.message);
+    $('durum').textContent = 'Bağlı değil';
+    yazici = null;
+  }
+});
+
+$('wifi').addEventListener('click', () => {
+  if (soket) soket.close();
+  // Sayfa robottan açıldıysa (http://192.168.4.1) aynı adrese, dosyadan açıldıysa varsayılan adrese bağlan
+  const ev = location.protocol === 'http:' ? location.hostname : '192.168.4.1';
+  soket = new WebSocket(`ws://${ev}:81/`);
+  $('durum').textContent = 'Wi-Fi bağlanıyor...';
+  soket.onopen = () => { $('durum').textContent = 'Wi-Fi bağlı'; };
+  soket.onclose = () => { $('durum').textContent = 'Wi-Fi bağlantısı yok (CDTP-ROBOT ağına bağlı mısın?)'; };
+  soket.onmessage = (e) => gelen(String(e.data));
+});
+</script>
+</html>

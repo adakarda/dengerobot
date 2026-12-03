@@ -124,8 +124,36 @@ RobotOutputs RobotLogic::balanceControl(float vbat, float leanRad) {
   // bu hatayi sifirlayacak yone kaydirilir. Hareket, donus ve yanasmada donmus kalir.
   const bool still = !linActive_ && !rotActive_ && fabsf(vRef_) < 0.01f && fabsf(rRef_) < 0.05f && mode_ == Mode::BALANCE;
   if (still) thTrim_ = clampf(thTrim_ - cfg::TRIM_RATE * ex * cfg::DT, -cfg::TRIM_MAX_DEG * DEG, cfg::TRIM_MAX_DEG * DEG);
-  float u = -(K_X * ex + K_V * (v_ - vRef_) + K_TH * (thCtl_ - thRef - thTrim_) + K_OM * omCtl_);
+  // Sakin ayar yalniz yerinde dururken: hareket, donus ve yanasma tam kazancla (sim: dusuk kazanc yanasmayi bozuyor)
+  // Itme / bozulmada da tam kazanc: dusuk egim hizi kazanci + gecikmeli suzgec buyuk hatada salinim yapiyor (robot, 2026-12-03).
+  // Bozulma gorulunce hemen tam kazanca gecilir, robot sakinlesince 1 s'de yavasca sakin ayara donulur.
+  {
+    // egim hizi 2 Hz'de suzulur: disli boslugu titresimi (~10 Hz) bozulma sayilmasin, itme (~0.3 s) sayilsin
+    omSlow_ += (cfg::DT / (cfg::DT + 1.0f / (2 * PI_F * 2.0f))) * (omCtl_ - omSlow_);
+    const float eTh = fabsf(thCtl_ - thRef - thTrim_), eOm = fabsf(omSlow_), eV = fabsf(v_ - vRef_);
+    const bool disturbed = eTh > cfg::CALM_EXIT_DEG * DEG || eOm > cfg::CALM_EXIT_DPS * DEG || eV > cfg::CALM_EXIT_MPS;
+    const bool quiet = eTh < 0.5f * cfg::CALM_EXIT_DEG * DEG && eOm < 0.5f * cfg::CALM_EXIT_DPS * DEG && eV < 0.5f * cfg::CALM_EXIT_MPS;
+    if (!still || disturbed) calmW_ = 0;
+    else if (quiet) calmW_ = fminf(1.0f, calmW_ + cfg::DT / cfg::CALM_RETURN_S);
+  }
+  calmOn_ = calmW_ > 0.99f;
+  Calm k = calm_;  // (?: ile toplu baslatma MinGW gcc 6.3'te yanlis derleniyor: cokme / ayar yok sayilmasi)
+  k.db = 1.0f + calmW_ * (calm_.db - 1.0f);
+  k.kom = 1.0f + calmW_ * (calm_.kom - 1.0f);
+  k.uLpfHz = calm_.uLpfHz > 0 ? 25.0f + calmW_ * (calm_.uLpfHz - 25.0f) : 25.0f * (1 - calmW_);
+  float u = -(K_X * ex + K_V * (v_ - vRef_) + K_TH * (thCtl_ - thRef - thTrim_) + k.kom * K_OM * omCtl_);
   u += cfg::MOTOR_KE * vRef_ / r;  // zit-EMK on-beslemesi
+  if (nnOn_) {
+    const float e[4] = {ex, v_ - vRef_, thCtl_ - thRef - thTrim_, omCtl_};
+    u += nn_.step(e, mode_ == Mode::BALANCE, cfg::DT);
+  }
+  if (k.uLpfHz > 0) {
+    const float a = cfg::DT / (cfg::DT + 1.0f / (2 * PI_F * k.uLpfHz));
+    uFilt_ += a * (u - uFilt_);
+    u = uFilt_;
+  } else {
+    uFilt_ = u;
+  }
   float ud = YAW_KP * wrapPi(psiRef_ - psi_) + YAW_KD * (rRef_ - tilt_.yawRate());
   ud += cfg::MOTOR_KE * (rRef_ * cfg::TRACK_WIDTH_M * 0.5f) / r;
 
@@ -138,8 +166,8 @@ RobotOutputs RobotLogic::balanceControl(float vbat, float leanRad) {
 
   float vl = u - ud, vr = u + ud;
   // olu bolge telafisi (yumusak)
-  vl += cfg::MOTOR_DEADBAND_V * clampf(vl / 0.3f, -1, 1);
-  vr += cfg::MOTOR_DEADBAND_V * clampf(vr / 0.3f, -1, 1);
+  vl += k.db * cfg::MOTOR_DEADBAND_V * clampf(vl / cfg::DEADBAND_RAMP_V, -1, 1);
+  vr += k.db * cfg::MOTOR_DEADBAND_V * clampf(vr / cfg::DEADBAND_RAMP_V, -1, 1);
 
   RobotOutputs o;
   o.motorEnable = true;
@@ -192,6 +220,10 @@ RobotOutputs RobotLogic::step(const RobotInputs& in) {
   xHist_[histIdx_] = x_;
   histIdx_ = (histIdx_ + 1) & 3;
   vDiff_ = (x_ - xOld) / (4 * dt);
+  {
+    const float a = dt / (dt + 1.0f / (2 * PI_F * cfg::V_LPF_HZ));
+    vFilt_ += a * (vDiff_ - vFilt_);
+  }
   psi_ += tilt_.yawRate() * dt;
   // Gozleyici yalniz motorlar dengedeyken modelle uyumlu; digerinde olcumlere sifirlanir
   const float uPrev = uLast_;
@@ -204,7 +236,7 @@ RobotOutputs RobotLogic::step(const RobotInputs& in) {
     omCtl_ = CDTP_LQG == 2 ? tilt_.pitchRate() : obs_.omega();
   } else {
     obs_.reset(x_, vDiff_, tilt_.theta(), tilt_.pitchRate());
-    v_ = vDiff_;
+    v_ = vFilt_;
     thCtl_ = tilt_.theta();
     omCtl_ = tilt_.pitchRate();
   }
@@ -238,7 +270,8 @@ RobotOutputs RobotLogic::step(const RobotInputs& in) {
 
   switch (mode_) {
     case Mode::STANDBY:
-      armT_ = (in.motorPower && fabsf(th) < cfg::ARM_ANGLE_DEG * DEG) ? armT_ + dt : 0;
+      armT_ = (in.motorPower && fabsf(th) < cfg::ARM_ANGLE_DEG * DEG &&
+               fabsf(tilt_.pitchRate()) < cfg::ARM_RATE_DPS * DEG) ? armT_ + dt : 0;
       if (armT_ > cfg::ARM_HOLD_S) enterBalance();
       else if (charging_) { mode_ = Mode::CHARGING; modeT_ = 0; chargeLostT_ = 0; }
       break;

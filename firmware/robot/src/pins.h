@@ -8,25 +8,29 @@ constexpr int PIN_IMU_INT = 19;
 
 // TB6612FNG. Yon: IN1/IN2, hiz: PWMx. STBY dusukken motorlar serbest.
 // Kablolama: "Balance Robot Wiring" v1.1 (01.12.2026), 30 pin ESP32.
-constexpr int PIN_L_RPWM = 27;  // AIN1 (sol motor ileri)
-constexpr int PIN_L_LPWM = 14;  // AIN2 (sol motor geri)
-constexpr int PIN_R_RPWM = 16;  // BIN1 (sag motor ileri; WROVER kartta 16/17 PSRAM'e gider: WROOM kullanin)
-constexpr int PIN_R_LPWM = 17;  // BIN2 (sag motor geri)
-constexpr int PIN_L_PWM = 18;   // PWMA
-constexpr int PIN_R_PWM = 23;   // PWMB
+// DIKKAT: sayfadaki "sol" ve "sag", robotun KENDI bakisina gore ters. 2026-12-03 yana yatirma testiyle olculdu:
+// A kanali (AO1/AO2) + D32/D33 enkoderi robotun SAGINDA, B kanali + D25/D26 robotun SOLUNDA.
+// Burada sol/sag robotun kendi bakisidir (arkasindan, onune bakarak).
+constexpr int PIN_L_RPWM = 16;  // BIN1 (sol motor; WROVER kartta 16/17 PSRAM'e gider: WROOM kullanin)
+constexpr int PIN_L_LPWM = 17;  // BIN2
+constexpr int PIN_R_RPWM = 27;  // AIN1 (sag motor)
+constexpr int PIN_R_LPWM = 14;  // AIN2
+constexpr int PIN_L_PWM = 23;   // PWMB
+constexpr int PIN_R_PWM = 18;   // PWMA
 constexpr int PIN_MOTOR_EN = 4;  // STBY
 
 // Enkoderler (Hall, 3,3 V ile beslenir)
-constexpr int PIN_ENC_L_A = 32;
-constexpr int PIN_ENC_L_B = 33;
-constexpr int PIN_ENC_R_A = 25;
-constexpr int PIN_ENC_R_B = 26;
+constexpr int PIN_ENC_L_A = 25;  // sayfada "sag enkoder"
+constexpr int PIN_ENC_L_B = 26;
+constexpr int PIN_ENC_R_A = 32;  // sayfada "sol enkoder"
+constexpr int PIN_ENC_R_B = 33;
 
 // IR gozleri (VS1838B; TSOP1838 4,5 V ister, 3,3 V'ta calismaz). Yalniz-giris pinleri.
 // ESP32 hatasi (errata 3.11): ADC/Wi-Fi acikken GPIO36/39'da ~80 ns'lik dusuk darbeler olur.
 // Kesme yerine PCNT + 12,8 us cam filtresi kullanildigi icin bu darbeler sayilmaz.
-constexpr int PIN_IR_L = 36;
-constexpr int PIN_IR_R = 39;
+// Sayfadaki "sol KY-022 -> VP" alicisi, A kanalli motorun (robotun sagi) tarafina takilmali.
+constexpr int PIN_IR_L = 39;  // VN: robotun solundaki alici
+constexpr int PIN_IR_R = 36;  // VP: robotun sagindaki alici
 
 // Olcumler (ADC1; Wi-Fi acikken calisir). Bolucu takilmadan HAS_* false kalmali: bos pin rastgele okur.
 // Pil: GPIO34, 100k / 22k (12,6 V -> 2,27 V). Sarj algilama: GPIO35, 100k / 27k (12,6 V -> 2,68 V).

@@ -130,6 +130,32 @@ static bool testRecovery(const PlantParams& pp, unsigned seed, bool rep, double 
   return ok;
 }
 
+// Odev: robot bekleme modunda +-10 deg egik elde tutulur (0,8 s), sonra birakilir; dengeye girip dik kalmali.
+static bool testArmFromTilt(double deg, double* tRec) {
+  Harness h(PlantParams(), 31);
+  h.logic.setTask(cdtp::Task::STATIC);
+  h.plant.th = deg * D2R;
+  h.plant.initFilter();
+  double t0 = h.t, recovered = -1, maxAfter = 0;
+  bool armed = false;
+  Stats s;
+  h.run(10.8, [&](Harness& hh) {
+    if (hh.t - t0 < 0.8) {  // el tutuyor
+      hh.plant.th = deg * D2R;
+      hh.plant.om = 0;
+      hh.plant.v = 0;
+      if (hh.logic.mode() == cdtp::Mode::BALANCE) armed = true;
+      return;
+    }
+    s(hh);
+    if (recovered < 0 && std::fabs(hh.plant.th) < 3 * D2R && std::fabs(hh.plant.v) < 0.1) recovered = hh.t - t0 - 0.8;
+    if (recovered >= 0) maxAfter = std::max(maxAfter, std::fabs(hh.plant.th));
+  });
+  if (maxAfter > 5 * D2R) recovered = -1;
+  *tRec = recovered;
+  return armed && !s.fell && recovered >= 0;
+}
+
 // ---------- On test: enerjisizken pasif kararsizlik ----------
 static void testPassive() {
   bool ok = true;
@@ -366,6 +392,11 @@ int main(int argc, char** argv) {
     bool b = testRecovery(PlantParams(), 5, true, -10, &tm, &dm);
     report("C1.4", "+10 ve -10 deg'den 10 s icinde toparlanma", a && b,
            "+10: %.2f s (yol %.0f cm), -10: %.2f s (yol %.0f cm)", tp, dp * 100, tm, dm * 100);
+  }
+  {
+    double tp, tm;
+    bool a = testArmFromTilt(10, &tp), b = testArmFromTilt(-10, &tm);
+    report("C1.5", "Beklemede +-10 deg elde tutulup birakilinca dengeye girme", a && b, "+10: %.2f s, -10: %.2f s", tp, tm);
   }
   {
     Harness h(PlantParams(), 21);

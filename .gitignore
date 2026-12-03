@@ -12,3 +12,4 @@ twin/results/*.csv
 elektronik/*-backups/
 elektronik/*.kicad_prl
 elektronik/fp-info-cache
+firmware/robot/src/panel_html.h

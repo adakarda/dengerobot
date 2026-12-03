@@ -19,7 +19,9 @@ struct PlantParams {
   double gyro_bias_dps = 0.0;        // kalibrasyon sonrasi kalan bias
   double gyro_noise_dps = 0.05, acc_noise = 0.03;  // rms
   double vib_acc = 0.3;              // motor titresimi (m/s^2 rms, motor gerilimiyle olcekli)
-  double backlash_deg = 0.0;         // (kullanilmiyor) disli boslugu
+  double backlash_deg = 0.0;         // disli boslugu (cikis mili, toplam). 0: rijit disli (eski model)
+  double k_gear = 5.0, c_gear = 0.018;  // dis temasinda yay (N m/rad) ve sonum, cikis milinde
+  double imu_f0_hz = 0.0, imu_zeta = 0.05;  // gevsek IMU (breadboard) egilme rezonansi; 0: rijit
 };
 
 class Plant {
@@ -42,7 +44,7 @@ class Plant {
   void step(double dutyL, double dutyR, bool enable, double dt) {
     const double r_ = p_.r;
     const double Iw = 2 * 0.5 * p_.m_wheel * r_ * r_;
-    const double Jm = 2 * p_.J_rotor * p_.gear * p_.gear;
+    const double Jm0 = 2 * p_.J_rotor * p_.gear * p_.gear;
     const double vl = v - r * p_.track / 2, vr = v + r * p_.track / 2;
     const double wl = vl / r_ - om, wr = vr / r_ - om;  // bagil mil hizi
     auto torque = [&](double duty, double w, double& cur) {
@@ -57,7 +59,28 @@ class Plant {
       }
       return t - p_.b_visc * w - p_.tau_c * std::tanh(w / 0.3);
     };
-    const double tl = torque(dutyL, wl, iL), tr = torque(dutyR, wr, iR);
+    double tl, tr, Jm = Jm0;
+    if (p_.backlash_deg > 0) {
+      // Motor tarafi ayri atalet; tekere yalniz dis temasindayken (bosluk kapaninca) tork gecer
+      const double Jm1 = p_.J_rotor * p_.gear * p_.gear, half = 0.5 * p_.backlash_deg * M_PI / 180;
+      auto coup = [&](double g, double gd) {
+        const double d = g > half ? g - half : (g < -half ? g + half : 0.0);
+        return d != 0 ? p_.k_gear * d + p_.c_gear * gd : 0.0;
+      };
+      const double ml = torque(dutyL, wmL_, iL), mr = torque(dutyR, wmR_, iR);
+      tl = coup(gL_, wmL_ - wl);
+      tr = coup(gR_, wmR_ - wr);
+      wmL_ += (ml - tl) / Jm1 * dt;
+      wmR_ += (mr - tr) / Jm1 * dt;
+      gL_ += (wmL_ - wl) * dt;
+      gR_ += (wmR_ - wr) * dt;
+      Jm = 0;  // rotor ataleti artik ayri durumda
+    } else {
+      tl = torque(dutyL, wl, iL);
+      tr = torque(dutyR, wr, iR);
+      wmL_ = wl;
+      wmR_ = wr;
+    }
     vbat = p_.voc - p_.r_int * (std::fabs(iL) + std::fabs(iR));
     const double tau = tl + tr;
 
@@ -91,6 +114,12 @@ class Plant {
     Y += v * std::sin(psi) * dt;
     accX_ = r_ * phidd;
     thdd_ = thdd;
+    if (p_.imu_f0_hz > 0) {  // IMU govdeye gore yaylanir; govde acisal ivmesi onu sallar
+      const double w0 = 2 * M_PI * p_.imu_f0_hz;
+      const double dd = -w0 * w0 * dIm_ - 2 * p_.imu_zeta * w0 * dImd_ - thdd;
+      dImd_ += dd * dt;
+      dIm_ += dImd_ * dt;
+    }
     if (std::fabs(th) > 80 * M_PI / 180) lying = true;
   }
 
@@ -102,7 +131,7 @@ class Plant {
     const double ax = accX_ + h * (thdd_ * std::cos(th) - om * om * std::sin(th));
     const double az = h * (-thdd_ * std::sin(th) - om * om * std::cos(th));
     const double fx = ax, fz = az + 9.81;
-    const double thm = th + p_.imu_offset_deg * M_PI / 180;
+    const double thm = th + dIm_ + p_.imu_offset_deg * M_PI / 180;
     double fwd = fx * std::cos(thm) - fz * std::sin(thm);
     double up = fx * std::sin(thm) + fz * std::cos(thm);
     const double vib = motorsOn ? p_.vib_acc * (0.3 + std::fabs(iL + iR) / 2) : 0;
@@ -110,7 +139,7 @@ class Plant {
     up += (p_.acc_noise + vib) * n(rng_);
     double side = (p_.acc_noise + vib) * n(rng_);
     const double gn = p_.gyro_noise_dps * M_PI / 180;
-    double gp = om + p_.gyro_bias_dps * M_PI / 180 + gn * n(rng_);
+    double gp = om + dImd_ + p_.gyro_bias_dps * M_PI / 180 + gn * n(rng_);
     double gy = r + gn * n(rng_);
     // MPU6050 DLPF (~42 Hz) birinci derece
     const double a = 1.0 - std::exp(-2 * M_PI * 42.0 / 200.0);
@@ -149,5 +178,7 @@ class Plant {
   std::mt19937 rng_;
   double mb_, l_, Ib_;
   double accX_ = 0, thdd_ = 0;
+  double wmL_ = 0, wmR_ = 0, gL_ = 0, gR_ = 0;  // motor tarafi hiz ve dis boslugu konumu (cikis mili)
+  double dIm_ = 0, dImd_ = 0;                    // IMU'nun govdeye gore egilmesi
   double f_[5] = {0, 0, 9.81, 0, 0};
 };

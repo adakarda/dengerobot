@@ -17,11 +17,13 @@ namespace cfg {
 // ---- Mekanik (OLC) ----
 constexpr float WHEEL_RADIUS_M   = 0.0325f;  // 65 mm x 28 mm kucuk arazi tekerlegi (olculdu)
 constexpr float TRACK_WIDTH_M    = 0.270f;   // iki teker orta cizgisi arasi (olculdu: en distan en disa 298 mm - 28 mm)
-constexpr float ENC_COUNTS_PER_REV = 836.0f; // 11 darbe x ~19 disli x 4 kenar (OLC: tekeri 10 tur cevir)
+constexpr float ENC_COUNTS_PER_REV = 836.0f; // olculen 830 (2026-12-01); fark %0,7
+// 2026-12-03 motor testi: ileri komutla iki teker de ileri dondu; ham sayim sol -795, sag +884
+// Yana yatirma testinden sonra sol/sag pinler degisti; bayraklar fiziksel motorla birlikte tasindi.
 constexpr bool  ENC_LEFT_INVERT  = false;
-constexpr bool  ENC_RIGHT_INVERT = true;     // sag motor ayna takili
-constexpr bool  MOTOR_LEFT_INVERT  = false;
-constexpr bool  MOTOR_RIGHT_INVERT = true;
+constexpr bool  ENC_RIGHT_INVERT = true;
+constexpr bool  MOTOR_LEFT_INVERT  = true;
+constexpr bool  MOTOR_RIGHT_INVERT = false;
 
 // ---- Dongu ----
 constexpr float LOOP_HZ = 200.0f;
@@ -46,6 +48,14 @@ constexpr float VBAT_EMPTY     = 9.9f;        // 3.3 V/hucre
 constexpr float VBAT_FULL      = 12.6f;
 constexpr float DUTY_MAX       = 0.95f;
 constexpr float MOTOR_DEADBAND_V = 0.45f;     // kucuk gerilimde dislinin donmemesi (OLC)
+#ifndef CDTP_DB_RAMP
+#define CDTP_DB_RAMP 0.6f
+#endif
+constexpr float DEADBAND_RAMP_V = CDTP_DB_RAMP;  // telafi bu gerilimde tam devrede (0,3: gurultuyu buyutup titretti; 1,0: gercek robotta disli boslugunda yavas sallanma)
+#ifndef CDTP_V_LPF
+#define CDTP_V_LPF 25.0f
+#endif
+constexpr float V_LPF_HZ = CDTP_V_LPF;         // enkoder hizi alcak geciren (sayim kuantalamasi titretiyordu; 8 Hz SAG testini bozdu)
 constexpr float MOTOR_KE       = 0.216f;      // V/(rad/s), cikis milinde: 12 V / 55.5 rad/s (530 RPM)
 
 // ---- Kontrol ----
@@ -57,7 +67,16 @@ constexpr float TH_FF_GAIN = 1.0f;   // ivme -> egim on-beslemesinin ne kadari k
 // ---- Guvenlik ----
 constexpr float FALL_ANGLE_DEG    = 40.0f;    // bunun ustunde motorlar kapanir
 constexpr float FALL_HOLD_S       = 0.05f;
-constexpr float ARM_ANGLE_DEG     = 3.0f;     // elle dik tutulunca bu acida dengeye girer
+// Odev: robot +-10 deg'de elle tutulup birakilinca dengeye girmeli. Elde hareketsiz (yavas) tutuluyorsa 12 deg'ye kadar
+// kurulur; yere yatik duran robot (>= 40 deg) ya da sallanan el kurmaz.
+constexpr float ARM_ANGLE_DEG     = 12.0f;
+constexpr float ARM_RATE_DPS      = 15.0f;    // kurulurken egim hizi bundan kucuk olmali
+// Sakin ayardan cikis (bozulma): biri asilirsa tam kazanc; hepsi yarisinin altindayken CALM_RETURN_S'de geri donus.
+// Sakin dururken robotta egim std 0.2 deg, egim hizi RMS 5 deg/s.
+constexpr float CALM_EXIT_DEG     = 2.0f;
+constexpr float CALM_EXIT_DPS     = 30.0f;
+constexpr float CALM_EXIT_MPS     = 0.12f;
+constexpr float CALM_RETURN_S     = 1.0f;
 constexpr float ARM_HOLD_S        = 0.5f;
 constexpr float GLOVE_TIMEOUT_S   = 0.30f;    // bu sure paket yoksa dur
 
