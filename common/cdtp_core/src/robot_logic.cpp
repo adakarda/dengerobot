@@ -131,16 +131,25 @@ RobotOutputs RobotLogic::balanceControl(float vbat, float leanRad) {
     // egim hizi 2 Hz'de suzulur: disli boslugu titresimi (~10 Hz) bozulma sayilmasin, itme (~0.3 s) sayilsin
     omSlow_ += (cfg::DT / (cfg::DT + 1.0f / (2 * PI_F * 2.0f))) * (omCtl_ - omSlow_);
     const float eTh = fabsf(thCtl_ - thRef - thTrim_), eOm = fabsf(omSlow_), eV = fabsf(v_ - vRef_);
-    const bool disturbed = eTh > cfg::CALM_EXIT_DEG * DEG || eOm > cfg::CALM_EXIT_DPS * DEG || eV > cfg::CALM_EXIT_MPS;
-    const bool quiet = eTh < 0.5f * cfg::CALM_EXIT_DEG * DEG && eOm < 0.5f * cfg::CALM_EXIT_DPS * DEG && eV < 0.5f * cfg::CALM_EXIT_MPS;
+    gateHit_ = (eTh > gate_.deg * DEG ? 1 : 0) | (eOm > gate_.dps * DEG ? 2 : 0) | (eV > gate_.mps ? 4 : 0);
+    const bool disturbed = gateHit_ != 0;
+    const bool quiet = eTh < 0.5f * gate_.deg * DEG && eOm < 0.5f * gate_.dps * DEG && eV < 0.5f * gate_.mps;
     if (!still || disturbed) calmW_ = 0;
     else if (quiet) calmW_ = fminf(1.0f, calmW_ + cfg::DT / cfg::CALM_RETURN_S);
   }
   calmOn_ = calmW_ > 0.99f;
   Calm k = calm_;  // (?: ile toplu baslatma MinGW gcc 6.3'te yanlis derleniyor: cokme / ayar yok sayilmasi)
-  k.db = 1.0f + calmW_ * (calm_.db - 1.0f);
-  k.kom = 1.0f + calmW_ * (calm_.kom - 1.0f);
-  k.uLpfHz = calm_.uLpfHz > 0 ? 25.0f + calmW_ * (calm_.uLpfHz - 25.0f) : 25.0f * (1 - calmW_);
+  // hareket / toparlanma ayarindan (move_) sakin ayara (calm_) gecis
+  // Yumusak hareket ayari yalniz duz ileri-geri ve itme toparlanmasinda; donus ve yanasmada tam kazanc
+  // (sim: dusuk kazanc donmede yon tutmayi ve yanasmayi bozuyor, 2026-12-04).
+  const bool straight = mode_ == Mode::BALANCE && !rotActive_ && fabsf(rRef_) < 0.05f && fabsf(rCmd_) < 1e-3f;
+  const Calm mv = straight ? move_ : nominalMove();
+  k.db = mv.db + calmW_ * (calm_.db - mv.db);
+  k.kom = mv.kom + calmW_ * (calm_.kom - mv.kom);
+  {
+    const float a = mv.uLpfHz > 0 ? mv.uLpfHz : 200.0f, b = calm_.uLpfHz > 0 ? calm_.uLpfHz : 200.0f;
+    k.uLpfHz = a + calmW_ * (b - a);
+  }
   float u = -(K_X * ex + K_V * (v_ - vRef_) + K_TH * (thCtl_ - thRef - thTrim_) + k.kom * K_OM * omCtl_);
   u += cfg::MOTOR_KE * vRef_ / r;  // zit-EMK on-beslemesi
   if (nnOn_) {

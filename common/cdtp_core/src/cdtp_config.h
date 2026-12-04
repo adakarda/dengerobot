@@ -73,9 +73,9 @@ constexpr float ARM_ANGLE_DEG     = 12.0f;
 constexpr float ARM_RATE_DPS      = 15.0f;    // kurulurken egim hizi bundan kucuk olmali
 // Sakin ayardan cikis (bozulma): biri asilirsa tam kazanc; hepsi yarisinin altindayken CALM_RETURN_S'de geri donus.
 // Sakin dururken robotta egim std 0.2 deg, egim hizi RMS 5 deg/s.
-constexpr float CALM_EXIT_DEG     = 2.0f;
-constexpr float CALM_EXIT_DPS     = 30.0f;
-constexpr float CALM_EXIT_MPS     = 0.12f;
+constexpr float CALM_EXIT_DEG     = 4.0f;   // robotta 2,30,0.12 ile sakin ayar %0 devredeydi (titreme esigi asiyor), 2026-12-04
+constexpr float CALM_EXIT_DPS     = 60.0f;
+constexpr float CALM_EXIT_MPS     = 0.30f;
 constexpr float CALM_RETURN_S     = 1.0f;
 constexpr float ARM_HOLD_S        = 0.5f;
 constexpr float GLOVE_TIMEOUT_S   = 0.30f;    // bu sure paket yoksa dur

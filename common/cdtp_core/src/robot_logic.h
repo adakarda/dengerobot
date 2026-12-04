@@ -49,10 +49,18 @@ class RobotLogic {
   void setGloveMode(GloveMode m) { gloveMode_ = m; }
   // Titreme ayari (robotta canli denenir, NVS'te durur): olu bolge telafisi carpani, cikis alcak geciren (Hz, 0 = kapali),
   // egim hizi kazanci carpani.
-  struct Calm { float db = 0.3f, uLpfHz = 15.0f, kom = 0.65f; };  // robot taramasi 2026-12-03 (0,10,0.65 simde iyi, robotta kotu); yalniz yerinde dururken
+  struct Calm { float db = 0.2f, uLpfHz = 12.0f, kom = 0.6f; };  // robot taramasi 2026-12-04 (yeni pleksi, sabit breadboard); yalniz yerinde dururken
   void setCalm(const Calm& c) { calm_ = c; }
+  // Hareket, donus ve itme sonrasi toparlanmada kullanilan ayar (hareket= komutu). Varsayilan tam kazanc.
+  void setMove(const Calm& c) { move_ = c; }
+  Calm move() const { Calm c = move_; return c; }
   Calm calm() const { return calm_; }
   bool calmOn() const { return calmOn_; }
+  // Sakin ayardan cikis esikleri (bozulma algisi). Robotta kapi= komutuyla denenir.
+  struct Gate { float deg = cfg::CALM_EXIT_DEG, dps = cfg::CALM_EXIT_DPS, mps = cfg::CALM_EXIT_MPS; };
+  void setGate(const Gate& g) { gate_ = g; }
+  Gate gate() const { return gate_; }
+  uint8_t gateHit() const { return gateHit_; }  // son adimda asilan esikler: 1 egim, 2 egim hizi, 4 hiz
   // Sinir agi uyarlamali katmani (nn_adapt.h). Varsayilan kapali; acilinca agirliklar sifirdan baslar.
   void setNn(bool on) { if (on && !nnOn_) nn_.reset(); nnOn_ = on; }
   bool nnOn() const { return nnOn_; }
@@ -119,10 +127,14 @@ class RobotLogic {
   float vDiff_ = 0;            // enkoder farkindan hiz (gozleyicisiz yol)
   float vFilt_ = 0;            // vDiff_ alcak gecirenden (LQR'a giden)
   Calm calm_;
+  Calm move_ = {0.5f, 20.0f, 0.65f};  // robot ileri-geri taramasi 2026-12-04: gerilim adimi 1,2 -> 0,4 V; sim 21/21
+  static Calm nominalMove() { Calm c; c.db = 1.0f; c.uLpfHz = 25.0f; c.kom = 1.0f; return c; }
   NnAdapt nn_;
   bool nnOn_ = false;
   bool calmOn_ = false;        // son adimda sakin ayar devredeydi
   float omSlow_ = 0;           // suzulmus egim hizi (bozulma algisi)
+  Gate gate_;
+  uint8_t gateHit_ = 0;
   float calmW_ = 0;          // 0 = tam kazanc, 1 = sakin ayar (bozulmada hemen 0, sakinde yavasca 1)
   float uFilt_ = 0;            // cikis alcak geciren durumu
   float uLast_ = 0;            // son adimda motorlara verilen ortak gerilim (V)

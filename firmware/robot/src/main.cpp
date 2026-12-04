@@ -24,7 +24,7 @@ static SemaphoreHandle_t imuSem;
 static portMUX_TYPE telemMux = portMUX_INITIALIZER_UNLOCKED;
 static char telemJson[2][240];
 static volatile int telemIdx = 0;
-static volatile uint32_t loopMaxUs = 0, imuErrors = 0, overruns = 0;
+static volatile uint32_t loopMaxUs = 0, imuErrors = 0, overruns = 0, imuWakes = 0;
 static volatile int pendingTask = -1, pendingGlove = -1;
 static volatile float pendingOffset = NAN;
 static RobotLogic::Calm pendingCalm;
@@ -37,7 +37,11 @@ static volatile bool motorOk = false;
 static ImuSample lastImu{};
 static volatile int32_t lastEncL = 0, lastEncR = 0;
 // Titreme olcusu toplamlari (kontrol gorevi yazar, stat okur; kucuk yaris hatasi olcuyu bozmaz)
-static struct { volatile uint32_t n; volatile float om2, th, th2, du2; } jit = {};
+static struct { volatile uint32_t n, on, hTh, hOm, hV; volatile float om2, th, th2, du2; } jit = {};
+static RobotLogic::Gate pendingGate;
+static RobotLogic::Calm pendingMove;
+static volatile bool moveFresh = false;
+static volatile bool gateFresh = false;
 
 static void IRAM_ATTR onImuInt() {
   BaseType_t woke = pdFALSE;
@@ -49,15 +53,26 @@ static void controlTask(void*) {
   RobotInputs in;
   uint32_t tick = 0, seq = 0;
   float vbat = 12.0f, vchg = 0;  // pil olcumu yokken 12 V adaptor varsayilir
-  int failStreak = 0;
+  int failStreak = 0, deadStreak = 0;
   const uint32_t t0 = micros();
   for (;;) {
     // veri-hazir kesmesi 5 ms'de bir gelir; 10 ms'de gelmezse yine de oku
-    if (xSemaphoreTake(imuSem, pdMS_TO_TICKS(10)) != pdTRUE) overruns = overruns + 1;
+    const bool late = xSemaphoreTake(imuSem, pdMS_TO_TICKS(10)) != pdTRUE;
+    if (late) overruns = overruns + 1;
     const uint32_t ts = micros();
 
     if (imu.read(in.imu)) {
       failStreak = 0;
+      // MPU uykuya dustuyse ivme tam 0 okunur ve kesme gelmez: 0,2 s surerse motorlari kes, cipi uyandir
+      const bool zero = in.imu.acc[0] == 0 && in.imu.acc[1] == 0 && in.imu.acc[2] == 0;
+      deadStreak = (zero || late) ? deadStreak + 1 : 0;
+      if (deadStreak >= 20) {
+        motors.set(false, 0, 0);
+        imu.wake();
+        imuWakes = imuWakes + 1;
+        deadStreak = 0;
+        continue;
+      }
     } else {
       imuErrors = imuErrors + 1;
       if (++failStreak >= 3) {  // IMU yok: guvenli taraf
@@ -95,6 +110,8 @@ static void controlTask(void*) {
     if (pendingTask >= 0) { logic.setTask((Task)pendingTask); pendingTask = -1; }
     if (pendingGlove >= 0) { logic.setGloveMode((GloveMode)pendingGlove); pendingGlove = -1; }
     if (calmFresh) { logic.setCalm(pendingCalm); calmFresh = false; }
+    if (gateFresh) { logic.setGate(pendingGate); gateFresh = false; }
+    if (moveFresh) { logic.setMove(pendingMove); moveFresh = false; }
     if (pendingNn >= 0) { logic.setNn(pendingNn == 1); pendingNn = -1; }
     if (!isnan(pendingOffset)) { logic.setPitchOffset(pendingOffset); pendingOffset = NAN; }
 
@@ -121,6 +138,8 @@ static void controlTask(void*) {
       const float u = logic.uLast(), om = logic.pitchRateRad() * 57.2958f, th = logic.thetaDeg();
       static float uPrev = 0;
       jit.n++;
+      if (logic.calmOn()) jit.on++;
+      { const uint8_t g = logic.gateHit(); if (g & 1) jit.hTh++; if (g & 2) jit.hOm++; if (g & 4) jit.hV++; }
       jit.om2 += om * om;
       jit.th += th;
       jit.th2 += th * th;
@@ -159,8 +178,8 @@ static void handleCommand(const char* c, Print& out) {
     return;
   }
   if (!strcmp(c, "stat")) {
-    out.printf("dongu max %lu us, IMU hata %lu, gecikme %lu, eldiven paket %lu (kayip %lu, bozuk %lu), MPU=0x%02X\n",
-               (unsigned long)loopMaxUs, (unsigned long)imuErrors, (unsigned long)overruns,
+    out.printf("dongu max %lu us, IMU hata %lu (uyandirma %lu), gecikme %lu, eldiven paket %lu (kayip %lu, bozuk %lu), MPU=0x%02X\n",
+               (unsigned long)loopMaxUs, (unsigned long)imuErrors, (unsigned long)imuWakes, (unsigned long)overruns,
                (unsigned long)gloverx::count, (unsigned long)gloverx::lost, (unsigned long)gloverx::bad, imu.whoAmI);
     loopMaxUs = 0;
     if (jit.n > 0) {
@@ -170,7 +189,10 @@ static void handleCommand(const char* c, Print& out) {
     }
     const auto k = logic.calm();
     out.printf("sakin=%.2f,%.0f,%.2f\n", k.db, k.uLpfHz, k.kom);
-    jit.n = 0; jit.om2 = jit.th = jit.th2 = jit.du2 = 0;
+    out.printf("sakin devrede %%%.0f, esik asimi: egim %%%.0f, egim hizi %%%.0f, hiz %%%.0f (kapi=%.1f,%.0f,%.2f)\n",
+               100.0f * jit.on / fmaxf(1, jit.n), 100.0f * jit.hTh / fmaxf(1, jit.n), 100.0f * jit.hOm / fmaxf(1, jit.n),
+               100.0f * jit.hV / fmaxf(1, jit.n), logic.gate().deg, logic.gate().dps, logic.gate().mps);
+    jit.n = jit.on = jit.hTh = jit.hOm = jit.hV = 0; jit.om2 = jit.th = jit.th2 = jit.du2 = 0;
     return;
   }
   if (!strncmp(c, "git=", 4)) {  // USB panelinden hareket; yanit yazilmaz (100 ms'de bir gelir)
@@ -211,6 +233,33 @@ static void handleCommand(const char* c, Print& out) {
     // Sinir agi katmani (nn_adapt.h, deneysel). Kalici degil: yeniden baslatinca kapanir.
     pendingNn = !strcmp(c + 3, "1") ? 1 : 0;
     out.printf("ok sinir agi=%s\n", pendingNn ? "ACIK" : "kapali");
+  } else if (!strncmp(c, "hareket=", 8)) {
+    // hareket=OLU,LPF,KOM: duz ileri-geri ve itme toparlanmasindaki ayar (donus ve yanasma hep tam kazanc)
+    RobotLogic::Calm k = logic.move();
+    float a = k.db, b = k.uLpfHz, d = k.kom;
+    if (sscanf(c + 8, "%f,%f,%f", &a, &b, &d) >= 1 && a >= 0 && a <= 1.5f && (b == 0 || (b >= 10 && b <= 60)) &&
+        d >= 0.5f && d <= 1.5f) {
+      k.db = a; k.uLpfHz = b; k.kom = d;
+      pendingMove = k;
+      moveFresh = true;
+      prefs.putBytes("hareket", &k, sizeof k);
+      out.printf("ok hareket=%.2f,%.0f,%.2f\n", a, b, d);
+    } else {
+      out.println("hata: hareket=OLU(0..1.5),LPF(0|10..60),KOM(0.5..1.5)");
+    }
+  } else if (!strncmp(c, "kapi=", 5)) {
+    // kapi=DEG,DPS,MPS: sakin ayardan cikis esikleri (egim hatasi deg, suzulmus egim hizi deg/s, hiz hatasi m/s)
+    RobotLogic::Gate g = logic.gate();
+    float a = g.deg, b = g.dps, d = g.mps;
+    if (sscanf(c + 5, "%f,%f,%f", &a, &b, &d) >= 1 && a >= 0.5f && a <= 10 && b >= 5 && b <= 200 && d >= 0.02f && d <= 1) {
+      g.deg = a; g.dps = b; g.mps = d;
+      pendingGate = g;
+      gateFresh = true;
+      prefs.putBytes("kapi", &g, sizeof g);
+      out.printf("ok kapi=%.1f,%.0f,%.2f\n", a, b, d);
+    } else {
+      out.println("hata: kapi=DEG(0.5..10),DPS(5..200),MPS(0.02..1)");
+    }
   } else if (!strncmp(c, "sakin=", 6)) {
     // sakin=OLU,LPF,KOM: olu bolge carpani 0..1.5, cikis alcak geciren Hz (0 kapali, 10..60), egim hizi kazanci 0.5..1.5
     RobotLogic::Calm k = logic.calm();
@@ -236,7 +285,7 @@ static void handleCommand(const char* c, Print& out) {
     prefs.putFloat("vscale", vbatScale);
     out.printf("ok pil olcek=%.4f\n", vbatScale);
   } else {
-    out.println("komutlar: git=F|B|L|R|S | stat | ham | kur=0|1 | mtest | task=0..3 | glove=step|cont | cal | vscale=1.000 | sakin=OLU,LPF,KOM | nn=0|1");
+    out.println("komutlar: git=F|B|L|R|S | stat | ham | kur=0|1 | mtest | task=0..3 | glove=step|cont | cal | vscale=1.000 | sakin=OLU,LPF,KOM | kapi=DEG,DPS,MPS | hareket=OLU,LPF,KOM | nn=0|1");
   }
 }
 
@@ -254,6 +303,10 @@ void setup() {
   {
     RobotLogic::Calm k;
     if (prefs.getBytes("sakin", &k, sizeof k) == sizeof k) logic.setCalm(k);
+    RobotLogic::Gate g;
+    if (prefs.getBytes("kapi", &g, sizeof g) == sizeof g) logic.setGate(g);
+    RobotLogic::Calm mv;
+    if (prefs.getBytes("hareket", &mv, sizeof mv) == sizeof mv) logic.setMove(mv);
   }
   {
     // MPU montaji (2026-12-03 egme testiyle olculdu): yukari = -Z, ileri = -X, one egilme = +gyro Y, sola donus = -gyro Z

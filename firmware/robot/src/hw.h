@@ -12,6 +12,13 @@ class Mpu6050 {
  public:
   bool begin() {
     Wire.begin(PIN_SDA, PIN_SCL, 400000);
+    // Varsayilan I2C zaman asimi 1 s: gevsek kabloda dongu 1 s donuyordu (2026-12-04). 14 bayt 400 kHz'de ~0,4 ms.
+    Wire.setTimeOut(3);
+    return wake();
+  }
+  // Cipi sifirlayip ayarlari yeniden yazar. Besleme titreyince MPU kendini sifirlar ve uyku kipinde kalir:
+  // o zaman hep 0 okunur, veri-hazir kesmesi gelmez (2026-12-04 robotta goruldu). Kontrol gorevi bunu fark edip burayi cagirir.
+  bool wake() {
     uint8_t who = read8(0x75);
     // Orijinali 0x68 doner; bazi klon cipler 0x70/0x72/0x98 doner, yine de calisir
     if (who == 0x00 || who == 0xFF) return false;
