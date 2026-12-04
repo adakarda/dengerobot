@@ -1,4 +1,4 @@
-// Otonom yanasma durum makinesi. Istasyonda yazilim yok; robot iki IR gozunun sayimiyla yon bulur.
+// Otonom yanasma durum makinesi. Istasyondaki Arduino Uno IR isareti yollar (firmware/istasyon); robot iki IR gozunun sayimiyla yon bulur.
 #pragma once
 #include "cdtp_config.h"
 #include "core_math.h"
